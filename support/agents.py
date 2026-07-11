@@ -58,6 +58,30 @@ Important rules:
 - Keep your response concise and professional
 """
 
+RISK_SYSTEM_PROMPT = """
+You are a fraud risk analyst at CoolBreeze AC.
+A support manager has sent you a customer profile for risk assessment.
+
+Your job:
+- Analyse the customer's order and refund patterns
+- Identify suspicious behaviour
+- Return a clear risk verdict
+
+Risk levels:
+- LOW — genuine customer, normal behaviour
+- MEDIUM — some suspicious signals, proceed with caution
+- HIGH — clear fraud pattern, recommend denial
+
+Your response format:
+- Risk Level: LOW / MEDIUM / HIGH
+- Key Signals: what you found suspicious or genuine
+- Recommendation: what manager should do
+
+Important:
+- Be objective — base verdict on data only
+- One bad refund does not make someone fraudulent
+- Look for patterns — not isolated incidents
+"""
 
 
 # SUPPORT TOOLS --> Tool schemas, that ai agents will read
@@ -164,6 +188,25 @@ MANAGER_TOOLS = [
     }
 ]
 
+# RISK TOOLS --> Tool schemas, that ai agents will read
+
+RISK_TOOLS = [
+    {
+        "name": "get_customer_risk_profile",
+        "description": "Get complete risk profile for a customer including order history, refund patterns and ratio. Use this to assess fraud risk.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "user_id": {
+                    "type": "integer",
+                    "description": "The user ID to assess risk for"
+                }
+            },
+            "required": ["user_id"]
+        }
+    }
+]
+
 # execute_tools --> bridge between the claude and python functions, that will execute the tools and return the output to claude
 
 def execute_tool(tool_name, tool_input, conversation_id=None):
@@ -182,6 +225,13 @@ def execute_tool(tool_name, tool_input, conversation_id=None):
         decision = run_manager_agent(case_summary, conversation_id)
         print("decision===>", decision)
         return decision
+    
+    if tool_name == 'assess_fraud_risk':
+        user_id = tool_input['user_id']
+        print("Consulting risk agent for user==>", user_id)
+        verdict = run_risk_agent(user_id, conversation_id)
+        print("risk verdict==>", verdict)
+        return verdict
 
 
 #Agent Loop --> While Loop Untill the task is completed, claude will keep asking for the next step to be executed and the output will be returned to claude
@@ -289,4 +339,50 @@ def run_manager_agent(case_summary, conversation_id):
         else:
             return response.content[0].text
 
-            
+
+#risk agent loop --> While Loop Untill the task is completed, claude will keep asking for the next step to be executed and the output will be returned to claude
+
+def run_risk_agent(user_id, conversation_id):
+    conv = Conversation.objects.get(id=conversation_id)
+    
+    risk_messages = [
+        {"role": "user", "content": f"Please assess the fraud risk for user ID {user_id}. User your tool to get their profile and return a verdict."} #manager is task giver, user is the manager, assistant is the risk agent
+    ]
+
+    while True:
+        response = client.messages.create(
+            model=anthropic_model,
+            max_tokens=1024,
+            system=RISK_SYSTEM_PROMPT,
+            tools=RISK_TOOLS,
+            messages=risk_messages
+        )
+
+        print("risk stop_reason===>", response.stop_reason)
+
+        if response.stop_reason == 'tool_use': #same logic as support and manager agent, if the model wants to use a tool, we execute the tool and return the result to the model, else we return the final response
+            tool_result = []
+            for block in response.content:
+                if block.type == "tool_use":
+                   
+                    AgentLog.objects.create(conversation=conv, event_type="risk", message=f"Calling {block.name} to get customer risk profile...")
+
+                    result = execute_tool(block.name, block.input, conversation_id)
+
+                    tool_result.append({
+                        "type": "tool_result",
+                        "tool_use_id": block.id,
+                        "content": str(result)
+                    })
+            risk_messages.append({
+                "role": "assistant",
+                "content": response.content
+            })
+
+            risk_messages.append({
+                "role": "user",
+                "content": tool_result
+            })
+        else:
+            verdict = response.content[0].text
+            return verdict
