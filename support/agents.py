@@ -1,17 +1,17 @@
 from anthropic import Anthropic
 from django.conf import settings
-from .tools import get_order_details, get_refund_history, check_delivery_status,get_customer_risk_profile
+from .tools import get_order_details, get_refund_history, check_delivery_status, get_customer_risk_profile, search_knowledge_base
 from .models import Conversation, Message, AgentLog
+from .event_queue import DONE, publish
 
-#initialize the Anthropic client with the API key from settings
-client = Anthropic(
-    api_key=settings.ANTHROPIC_API_KEY,  # This is the default and can be omitted
-)
+
+# Initialize Anthropic client
+client = Anthropic(api_key=settings.ANTHROPIC_API_KEY)
 
 anthropic_model = settings.ANTHROPIC_MODEL
 
-# SUPPORT SYSTEM POMPT --> Maya's job description
 
+# SUPPORT SYSTEM PROMPT --> Maya's job description
 SUPPORT_SYSTEM_PROMPT = """
 You are Maya, a customer support agent at CoolBreeze AC.
 You help customers with issues related to their AC orders.
@@ -36,6 +36,7 @@ Important rules:
 - Keep replies concise and conversational. Maximum 3-4 sentences. No long paragraphs.
 """
 
+
 MANAGER_SYSTEM_PROMPT = """
 You are a senior support manager at CoolBreeze AC.
 A support agent has escalated a customer case to you for a refund decision.
@@ -57,6 +58,7 @@ Important rules:
 - Always give a specific reason for your decision
 - Keep your response concise and professional
 """
+
 
 RISK_SYSTEM_PROMPT = """
 You are a fraud risk analyst at CoolBreeze AC.
@@ -83,9 +85,7 @@ Important:
 - Look for patterns — not isolated incidents
 """
 
-
 # SUPPORT TOOLS --> Tool schemas, that ai agents will read
-
 SUPPORT_TOOLS = [
     {
         "name": "get_order_details",
@@ -169,7 +169,6 @@ SUPPORT_TOOLS = [
 
 ]
 
-# MANAGER TOOLS --> Tool schemas, that ai agents will read
 
 MANAGER_TOOLS = [
     {
@@ -188,7 +187,6 @@ MANAGER_TOOLS = [
     }
 ]
 
-# RISK TOOLS --> Tool schemas, that ai agents will read
 
 RISK_TOOLS = [
     {
@@ -207,8 +205,8 @@ RISK_TOOLS = [
     }
 ]
 
-# execute_tools --> bridge between the claude and python functions, that will execute the tools and return the output to claude
 
+# execute_tool() --> bridge between claude and python functions (tools)
 def execute_tool(tool_name, tool_input, conversation_id=None):
     if tool_name == "get_order_details":
         return get_order_details(tool_input["order_id"])
@@ -235,33 +233,22 @@ def execute_tool(tool_name, tool_input, conversation_id=None):
     
     if tool_name == 'get_customer_risk_profile':
         return get_customer_risk_profile(tool_input['user_id'])
+    
+    if tool_name == "search_knowledge_base":
+        return search_knowledge_base(tool_input["query"])
 
 
-
-
-#Agent Loop --> While Loop Untill the task is completed, claude will keep asking for the next step to be executed and the output will be returned to claude
-
-def run_support_agent(user_message, conversation_id):
+# Agent Loop --> while loop that loops until the task is done
+def run_support_agent(user_message, conversation_id, order_id, user_id):
     conv = Conversation.objects.get(id=conversation_id)
 
     conversation_messages = []
     for msg in conv.messages.order_by("created_at"):
-            conversation_messages.append({
-                "role": msg.role,
-                "content": msg.content
-            })
+        conversation_messages.append({
+            "role": msg.role,
+            "content": msg.content
+        })
 
-
-
-    response = client.messages.create(
-                    model=anthropic_model,
-                    max_tokens=1024,
-                    system=SUPPORT_SYSTEM_PROMPT + f"\n\nContext: This conversation is about Order #{order_id}, user: {user_id}",
-                    tools=SUPPORT_TOOLS,
-                    messages=conversation_messages
-                )
-    
-    
     while True:
         # send this conversation to LLM
         response = client.messages.create(
@@ -276,18 +263,27 @@ def run_support_agent(user_message, conversation_id):
             tool_result = []
             for block in response.content:
                 if block.type == 'tool_use':
+                    event = {"type": "tool_call", "message": f"Calling tool {block.name} with {block.input}"}
+                    publish(conversation_id, event)
+                    # log tool call
+                    AgentLog.objects.create(conversation=conv, event_type="tool_call", message=f"Calling tool {block.name} with {block.input}")
+
+                    # execute the tool
+                    result = execute_tool(block.name, block.input, conversation_id)
+
+                    event = {"type": "tool_result", "message": f"{block.name} returned: {str(result)[:200]}"}
+                    publish(conversation_id, event)
+
+                    # log tool result
+                    AgentLog.objects.create(conversation=conv, event_type="tool_result", message=f"{block.name} returned: {str(result)[:200]}")
                     print('executing tool==>', block.name)
                     print('block.input===>', block.input)
-
-                    result = execute_tool(block.name, block.input)
-                    print('tool result===>', result)
-
                     tool_result.append({
                         "type": "tool_result",
                         "tool_use_id": block.id,
                         "content": str(result)
                     })
-
+            
             conversation_messages.append({
                 "role": "assistant",
                 "content": response.content
@@ -299,20 +295,31 @@ def run_support_agent(user_message, conversation_id):
             })
 
         else:
-            return response.content[0].text
+            final_reply = response.content[0].text
+            # Publish final reply
+            event = {"type": "final", "message": final_reply}
+            publish(conversation_id, event)
+            # log final reply
+            AgentLog.objects.create(conversation=conv, event_type="final", message=final_reply)
+
+            publish(conversation_id, DONE)
+            return final_reply
         
-        
-#Manager Loop --> While Loop Untill the task is completed, claude will keep asking for the next step to be executed and the output will be returned to claude
 
 def run_manager_agent(case_summary, conversation_id):
     conv = Conversation.objects.get(id=conversation_id)
 
+    event = {"type": "manager", "message": f"Case received for review: {case_summary[:200]}"}
+    publish(conversation_id, event)
+    
+    AgentLog.objects.create(conversation=conv, event_type="manager", message=f"Case received for review: {case_summary[:200]}")
+    
     manager_messages = [
         {"role": "user", "content": case_summary} # user is task giver
     ]
 
-    while True: #if the model wants to use a tool, we execute the tool and return the result to the model, else we return the final response
-        response = client.messages.create(   #call the claude api to get the response from the model / same for the support agent, but with different system prompt and tools
+    while True:
+        response = client.messages.create(
             model=anthropic_model,
             max_tokens=1024,
             system=MANAGER_SYSTEM_PROMPT,
@@ -320,10 +327,16 @@ def run_manager_agent(case_summary, conversation_id):
             messages=manager_messages
         )
 
-        if response.stop_reason == 'tool_use':  #if the model wants to use a tool, we execute the tool and return the result to the model
+        if response.stop_reason == 'tool_use':
             tool_result = []
-            for block in response.content:  #block is a list of tool_use objects, we iterate over them and execute the tool and return the result to the model
+            for block in response.content:
                 if block.type == 'tool_use':
+
+                    event = {"type": "manager", "message": "Consulting risk agent for fraud assessment..."}
+                    publish(conversation_id, event)
+
+                    # log consulting risk agent
+                    AgentLog.objects.create(conversation=conv, event_type="manager", message="Consulting risk agent for fraud assessment...")
                     
                     result = execute_tool(block.name, block.input, conversation_id)
 
@@ -342,16 +355,26 @@ def run_manager_agent(case_summary, conversation_id):
                 "content": tool_result
             })
         else:
-            return response.content[0].text
+            decision = response.content[0].text
 
+            event = {"type": "manager", "message": f"Decision: {decision[:200]}"}
+            publish(conversation_id, event)
 
-#risk agent loop --> While Loop Untill the task is completed, claude will keep asking for the next step to be executed and the output will be returned to claude
+            AgentLog.objects.create(conversation=conv, event_type="manager", message=f"Decision: {decision[:200]}")
+            return decision
+
 
 def run_risk_agent(user_id, conversation_id):
     conv = Conversation.objects.get(id=conversation_id)
+
+    event = {"type": "risk", "message": f"Starting fraud assessment for user {user_id}"}
+    publish(conversation_id, event)
+    
+    # log assessment started
+    AgentLog.objects.create(conversation=conv, event_type="risk", message=f"Starting fraud assessment for user {user_id}")
     
     risk_messages = [
-        {"role": "user", "content": f"Please assess the fraud risk for user ID {user_id}. User your tool to get their profile and return a verdict."} #manager is task giver, user is the manager, assistant is the risk agent
+        {"role": "user", "content": f"Please assess the fraud risk for user ID {user_id}. User your tool to get their profile and return a verdict."}
     ]
 
     while True:
@@ -365,11 +388,13 @@ def run_risk_agent(user_id, conversation_id):
 
         print("risk stop_reason===>", response.stop_reason)
 
-        if response.stop_reason == 'tool_use': #same logic as support and manager agent, if the model wants to use a tool, we execute the tool and return the result to the model, else we return the final response
+        if response.stop_reason == 'tool_use':
             tool_result = []
             for block in response.content:
                 if block.type == "tool_use":
-                   
+                    event = {"type": "risk", "message": f"Calling {block.name} to get customer risk profile..."}
+                    publish(conversation_id, event)
+
                     AgentLog.objects.create(conversation=conv, event_type="risk", message=f"Calling {block.name} to get customer risk profile...")
 
                     result = execute_tool(block.name, block.input, conversation_id)
@@ -390,4 +415,10 @@ def run_risk_agent(user_id, conversation_id):
             })
         else:
             verdict = response.content[0].text
+
+            event = {"type": "risk", "message": f"Verdict: {verdict[:200]}"}
+            publish(conversation_id, event)
+            
+            AgentLog.objects.create(conversation=conv, event_type="risk", message=f"Verdict: {verdict[:200]}")
             return verdict
+
