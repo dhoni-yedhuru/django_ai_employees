@@ -1,6 +1,6 @@
 from anthropic import Anthropic
 from django.conf import settings
-from .tools import get_order_details, get_refund_history, check_delivery_status
+from .tools import get_order_details, get_refund_history, check_delivery_status,get_customer_risk_profile
 from .models import Conversation, Message, AgentLog
 
 #initialize the Anthropic client with the API key from settings
@@ -232,6 +232,11 @@ def execute_tool(tool_name, tool_input, conversation_id=None):
         verdict = run_risk_agent(user_id, conversation_id)
         print("risk verdict==>", verdict)
         return verdict
+    
+    if tool_name == 'get_customer_risk_profile':
+        return get_customer_risk_profile(tool_input['user_id'])
+
+
 
 
 #Agent Loop --> While Loop Untill the task is completed, claude will keep asking for the next step to be executed and the output will be returned to claude
