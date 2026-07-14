@@ -11,6 +11,16 @@ class Conversation(models.Model):
 
     def __str__(self):
         return f"Conversation #{self.id} - {self.user.username} / Order #{self.order.id}"
+    
+    #manager involved badge
+    @property 
+    def manager_involved(self):
+        return self.agentlogs.filter(event_type="manager").exists()
+    
+    #Risk Assessed Badge
+    @property
+    def risk_assessed(self):
+        return self.agentlogs.filter(event_type="risk").exists()
         
         
 class Message(models.Model):
