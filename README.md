@@ -103,7 +103,7 @@ Customer Query
 | AI Agents | Claude API (Anthropic) |
 | Agent Framework | Custom multi-agent orchestration |
 | RAG / Vector Search | Embeddings + vector store |
-| Backend | Python (FastAPI) |
+| Backend | Python (Django) |
 | Streaming | Server-Sent Events (SSE) |
 | Dashboard | HTML/JS live frontend |
 | Deployment | Railway |
@@ -113,28 +113,56 @@ Customer Query
 ## Project Structure
 
 ```
-coolbreeze-ac/
-├── agents/
-│   ├── maya.py              # Front-line support agent
-│   ├── manager.py           # Escalation & decision agent
-│   └── risk.py              # Fraud assessment agent
-├── rag/
-│   ├── ingest.py            # Document ingestion pipeline
-│   ├── embed.py             # Embedding + indexing
-│   └── retrieve.py          # Query-time retrieval
-├── documents/
-│   ├── warranty_policy.md   # CoolBreeze warranty terms
-│   ├── returns_policy.md    # Return & refund policy
-│   ├── product_manual.md    # AC unit documentation
-│   └── faq.md               # Common customer questions
-├── dashboard/
-│   ├── server.py            # SSE streaming server
-│   └── index.html           # Live monitoring UI
-├── api/
-│   └── main.py              # FastAPI entry point
-├── railway.toml             # Railway deployment config
+django_ai_employees/
+├── dj_ai_employee_main/         # Django project config
+│   ├── __init__.py
+│   ├── asgi.py
+│   ├── settings.py
+│   ├── urls.py
+│   └── wsgi.py
+│
+├── orders/                      # Orders Django app
+│   ├── fixtures/
+│   │   ├── demo_data.json       # Sample order data
+│   │   └── fraud_test_data.json # Fraud scenario test data
+│   ├── migrations/
+│   ├── __init__.py
+│   ├── admin.py
+│   ├── apps.py
+│   ├── models.py                # Order data models
+│   ├── tests.py
+│   ├── urls.py
+│   └── views.py
+│
+├── support/                     # AI Support Django app
+│   ├── migrations/
+│   ├── __init__.py
+│   ├── admin.py
+│   ├── agents.py                # Maya, Manager & Risk agents
+│   ├── apps.py
+│   ├── event_queue.py           # SSE event streaming
+│   ├── models.py                # Support case models
+│   ├── tests.py
+│   ├── tools.py                 # Agent tools (order lookup etc.)
+│   ├── tracking_data.py         # Delivery tracking data
+│   ├── urls.py
+│   └── views.py
+│
+├── templates/                   # Django HTML templates
+│   ├── support/
+│   │   ├── conversation_detail.html
+│   │   ├── dashboard_base.html
+│   │   └── dashboard.html       # Live monitoring dashboard
+│   ├── login.html
+│   ├── order_detail.html
+│   └── orders_list.html
+│
+├── .env                         # Environment variables
+├── .gitignore
+├── manage.py
+├── Procfile                     # Railway deployment config
 ├── requirements.txt
-└── README.md
+└── test_claude.py               # Claude API connection test
 ```
 
 ---
@@ -150,8 +178,8 @@ coolbreeze-ac/
 ### 1. Clone & install
 
 ```bash
-git clone https://github.com/your-username/coolbreeze-ac.git
-cd coolbreeze-ac
+git clone https://github.com/your-username/django_ai_employees.git
+cd django_ai_employees
 pip install -r requirements.txt
 ```
 
@@ -176,7 +204,7 @@ python rag/ingest.py
 ### 4. Run the system
 
 ```bash
-uvicorn api.main:app --reload
+python manage.py runserver
 ```
 
 ### 5. Open the dashboard
