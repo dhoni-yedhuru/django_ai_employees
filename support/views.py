@@ -4,12 +4,13 @@ from django.http import JsonResponse, StreamingHttpResponse
 import time
 
 from .agents import run_support_agent
+from .event_queue import publish, subscribe, unsubscribe
 from .models import Conversation, Message
 
 from orders.models import Order
 from django.contrib.admin.views.decorators import staff_member_required
 
-# Create your views here.
+
 
 def chat(request, order_id):
     if request.method == 'POST':
@@ -37,7 +38,6 @@ def chat(request, order_id):
         return JsonResponse({"reply": reply})
     
 
-#Dashboard Detail Only For Staff
 @staff_member_required
 def dashboard(request):
     conversations = Conversation.objects.all().order_by("-created_at")
@@ -60,3 +60,21 @@ def conversation_detail(request, conversation_id):
         "agentlogs": agentlogs
     }
     return render(request, "support/conversation_detail.html", context)
+
+
+# @staff_member_required
+def conversation_stream(request, conversation_id):
+    def event_stream(conversation_id):
+        q = subscribe(conversation_id)
+
+        try:
+            while True:
+                event = q.get() # wait for the next event
+
+                yield f"data: {json.dumps(event)}\n\n"
+        finally:
+            unsubscribe(conversation_id, q)
+    response = StreamingHttpResponse(event_stream(conversation_id), content_type="text/event-stream")
+    response["Cache-Control"] = "no-cache"
+    response["X-Accel-Buffering"] = "no"
+    return response
