@@ -305,6 +305,14 @@ Built with [Claude](https://anthropic.com) by Anthropic. Deployed on [Railway](h
 
 ---
 
+## Author
+
+<p align="center">
+  <strong>Built & Developed by Dhoni Yedhuru</strong>
+</p>
+
+---
+
 <p align="center">
   <strong>CoolBreeze AC</strong> — <em>Keeping customers cool, automatically.</em>
 </p>
